@@ -79,14 +79,48 @@ def test_speaker_change_flush(monkeypatch):
     assert state.buffer_text.strip() == "And we shipped on time."
 
 
-def test_duplicate_final_dedupe(monkeypatch):
+def test_repeated_final_text_is_valid_in_separate_turns(monkeypatch):
+    import app.pipeline as pipeline
+    monkeypatch.setattr(pipeline, "process_turn", lambda st, **kw: {"transcript": st.buffer_text})
     state = AgentState(session_id="s2")
-    state.buffer_text = "Same exact text."
-    state.last_final_hash = __import__("hashlib").md5("Same exact text.".encode()).hexdigest()
-    detector = EndOfThought()
-    res = maybe_emit(state, final=True, detector=detector)
-    assert res.emit is False
-    assert res.reason == "duplicate_final"
+    for speaker in ("A", "B"):
+        append_delta(state, "Same exact text.", speaker=speaker)
+        result = maybe_emit(state, final=True, detector=EndOfThought())
+        assert result.emit
+        assert state.buffer_text == ""
+    assert len(state.turns) == 2
+
+
+def test_interim_preserves_text_until_final(monkeypatch):
+    import app.pipeline as pipeline
+    monkeypatch.setattr(pipeline, "process_turn", lambda st, **kw: {"transcript": st.buffer_text})
+    state = AgentState(session_id="interim")
+    append_delta(state, "A complete thought.")
+    detector = EndOfThought(pause_ms=0, min_words=1)
+    assert not maybe_emit(state, final=False, detector=detector).emit
+    assert maybe_emit(state, final=True, detector=detector).data["transcript"] == "A complete thought."
+
+
+def test_ws_delivers_both_speakers_and_legacy_replace_field(monkeypatch, tmp_path):
+    monkeypatch.setenv("SESSION_LOG_DIR", str(tmp_path))
+    monkeypatch.setattr(agent, "USE_OAI_NOTES", False)
+    def no_router(*args, **kwargs):
+        raise AssertionError("Notes must not route")
+    monkeypatch.setattr(agent, "route_question", no_router)
+    with TestClient(app).websocket_connect("/ws") as ws:
+        ws.send_json({"session_id": "audit-two-speakers", "session_mode": "notes", "speaker": "A",
+                      "mode": "replace", "text_delta": "First thought.", "final": False})
+        assert not ws.receive_json()["emit"]
+        ws.send_json({"session_id": "audit-two-speakers", "session_mode": "notes", "speaker": "B",
+                      "mode": "replace", "text_delta": "Second thought.", "final": True})
+        assert [ws.receive_json()["data"]["speaker"] for _ in range(2)] == ["A", "B"]
+
+
+def test_stt_readiness_never_returns_permanent_key(monkeypatch):
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "fake-permanent-secret")
+    result = TestClient(app).get("/api/stt-config")
+    assert result.status_code == 200
+    assert "fake-permanent-secret" not in result.text
 
 
 def test_notes_extraction_heuristic():
