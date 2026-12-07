@@ -88,6 +88,14 @@ async def _send_coach_stream(ws: WebSocket, *, session_id: str, out: dict) -> No
 
 @router.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
+    if ws.url.hostname not in {"localhost", "127.0.0.1", "::1", "testserver"}:
+        await ws.close(code=1008)
+        return
+    origin = ws.headers.get("origin")
+    expected = ("https" if ws.url.scheme == "wss" else "http") + "://" + ws.url.netloc
+    if origin and origin != expected:
+        await ws.close(code=1008)
+        return
     await ws.accept()
     print("[ws] connection accepted", flush=True)
 
@@ -157,8 +165,8 @@ async def websocket_endpoint(ws: WebSocket):
                     )
 
             except Exception as e:
-                print(f"[ws] error: {e}", flush=True)
-                await ws.send_json({"error": str(e)})
+                print(f"[ws] error: {type(e).__name__}", flush=True)
+                await ws.send_json({"error": "Transcript processing failed; retry or check provider configuration."})
 
     except WebSocketDisconnect:
         print("[ws] connection closed", flush=True)
