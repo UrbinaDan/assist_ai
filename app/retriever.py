@@ -50,15 +50,12 @@ class Retriever:
         # IndexFlatL2 returns L2 distance (smaller = better). Convert to similarity-ish [0..1]
         out: List[Dict[str, Any]] = []
         if len(D) and len(I):
-            mind = float(np.min(D))
-            maxd = float(np.max(D))
-            den = (maxd - mind + 1e-9)
             for rank, idx in enumerate(I[0]):
                 if idx == -1:
                     continue
                 m = self.meta[idx]
                 dist = float(D[0][rank])
-                sim = 1.0 - ((dist - mind) / den)  # normalize & invert
+                sim = 1.0 / (1.0 + max(0.0, dist))  # stable distance-derived similarity
                 out.append({
                     "id": m["id"],
                     "text": m["text"],
@@ -77,16 +74,6 @@ class Retriever:
             return out[:k]
 
         filtered = [row for row in out if _matches_filters(row.get("meta", {}), filters or {})]
-        if not filtered:
-            return out[:k]
-
-        seen = {row["id"] for row in filtered}
-        for row in out:
-            if len(filtered) >= k:
-                break
-            if row["id"] not in seen:
-                filtered.append(row)
-                seen.add(row["id"])
         return filtered[:k]
 
 
