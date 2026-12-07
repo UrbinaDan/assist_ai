@@ -5,6 +5,7 @@ from typing import Optional, Dict, Any, List
 
 class DeltaIn(BaseModel):
     session_id: str
+    event_id: Optional[str] = None
     text: Optional[str] = None
     text_delta: Optional[str] = None
     ts: Optional[float] = None
