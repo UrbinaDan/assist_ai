@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import os
-import re
+import hashlib
 import time
 from pathlib import Path
 from typing import Any, Dict, List
@@ -35,8 +35,7 @@ def _logs_root() -> Path:
 
 
 def _safe_session_id(session_id: str) -> str:
-    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", (session_id or "").strip())
-    return safe or "default"
+    return hashlib.sha256(session_id.encode("utf-8")).hexdigest()
 
 
 def _log_path(session_id: str) -> Path:
