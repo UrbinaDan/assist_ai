@@ -216,8 +216,13 @@ def retrieve_context(
     session_ctx = retrieve_uploaded_context(query, state=state, k=3)
     static_ctx: List[Dict[str, Any]] = []
     if RETRIEVER is not None:
-        qv = embed_query(query, state=state)
-        static_ctx = RETRIEVER.search(qv, k=k, filters=filters)
+        try:
+            qv = embed_query(query, state=state)
+            static_ctx = RETRIEVER.search(qv, k=k, filters=filters)
+        except Exception:
+            if not session_ctx:
+                raise
+            print("[retrieval] static source unavailable; using uploaded context", flush=True)
 
     if not session_ctx:
         return static_ctx
@@ -263,7 +268,10 @@ def retrieve_uploaded_context(
         if not c_tokens:
             continue
         overlap = q_tokens & c_tokens
-        if not overlap:
+        source = str(chunk.get("source") or "").lower()
+        generic = bool(re.search(r"about yourself|your background|your experience|yourself|why (?:this|the) (?:role|company)", query.lower()))
+        profile = any(word in source for word in ("resume", "résumé", "cv", "profile", "job description"))
+        if not overlap and not (generic and profile):
             continue
         score = min(1.0, 0.72 + (len(overlap) / max(10, len(q_tokens))) * 0.28)
         meta = dict(chunk.get("meta") or {})
@@ -380,7 +388,6 @@ def _is_me_speaker(s: str) -> bool:
 # Router
 # =========================================================
 def route_question(text: str, *, state: Optional[AgentState] = None) -> Dict[str, Any]:
-    client = _oai_client()
     system_msg = (
         "You are a lightweight router for a realtime conversation assistant.\n"
         "Return ONLY JSON with keys: route, confidence, rationale.\n"
@@ -398,6 +405,7 @@ def route_question(text: str, *, state: Optional[AgentState] = None) -> Dict[str
     )
 
     try:
+        client = _oai_client()
         rsp = client.chat.completions.create(
             model=ROUTER_MODEL,
             response_format={"type": "json_object"},
@@ -513,8 +521,8 @@ def _draft_with_model(
     state: Optional[AgentState] = None,
     feature: str = "answer",
 ) -> Dict[str, Any]:
-    client = _oai_client()
     try:
+        client = _oai_client()
         rsp = client.chat.completions.create(
             model=model,
             response_format={"type": "json_object"},
@@ -536,8 +544,10 @@ def _draft_with_model(
             )
         raw = rsp.choices[0].message.content or "{}"
         data = json.loads(raw)
+        if not isinstance(data, dict) or not isinstance(data.get("options"), list) or not all(isinstance(x, str) for x in data["options"]) or not all(isinstance(data.get(key, ""), str) for key in ("follow_up", "bridge")):
+            raise ValueError("Invalid answer schema")
         return {
-            "options": (data.get("options") or [])[:3],
+            "options": data["options"][:3],
             "follow_up": data.get("follow_up") or "",
             "bridge": data.get("bridge") or "",
         }
@@ -905,6 +915,7 @@ def _log_processed_turn(
                 "memory_filters": out.get("memory_filters"),
                 "retrieval_source": out.get("retrieval_source"),
                 "response_type": response_type,
+                "response": out.get(response_type),
                 "usage": out.get("usage"),
                 "latency": out.get("latency"),
             },
@@ -941,7 +952,7 @@ def process_turn(state: AgentState, *, kind: str = "final") -> Optional[Dict[str
 
     route_query = (interp.get("interpreted_question") or interp.get("cleaned_text") or "").strip()
     route_info = {"route": "unknown", "confidence": 0.5, "rationale": ""}
-    if route_query:
+    if route_query and mode == "coach" and not _is_me_speaker(speaker) and interp.get("reason") != "junk_fragment":
         latency["router_start_at"] = time.time()
         state.current_latency = latency
         route_info = route_question(route_query, state=state)
