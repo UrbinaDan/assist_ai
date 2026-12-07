@@ -114,6 +114,9 @@ async def websocket_endpoint(ws: WebSocket):
                     raise ValueError("Transcript too large")
 
                 state = get_or_create_session(data.session_id)
+                if data.event_id and data.event_id in state.completed_event_ids:
+                    await ws.send_json({"emit": False, "kind": "none", "reason": "duplicate_event"})
+                    continue
                 async def send_result(res):
                     out = dict(res.data or {})
                     out["session_id"] = data.session_id
@@ -153,6 +156,9 @@ async def websocket_endpoint(ws: WebSocket):
                     delta = data.text_delta if data.text_delta is not None else (data.text or "")
                     append_delta(state, delta, ts=data.ts, speaker=speaker)
                 res = maybe_emit(state, final=bool(data.final), detector=DETECTOR)
+                if data.event_id:
+                    state.completed_event_ids.append(data.event_id)
+                    del state.completed_event_ids[:-512]
                 if res.emit:
                     await send_result(res)
                 else:
