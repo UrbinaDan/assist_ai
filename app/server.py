@@ -8,7 +8,7 @@ import sys
 import time
 
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -23,6 +23,19 @@ from app.session_logger import log_session_event, read_session_log, session_log_
 
 
 app = FastAPI()
+
+@app.middleware("http")
+async def local_only(request: Request, call_next):
+    # Single-user local application; no public reverse proxies.
+    if request.url.hostname not in {"localhost", "127.0.0.1", "::1", "testserver"}:
+        return JSONResponse({"detail": "Local access only"}, status_code=403)
+    origin = request.headers.get("origin")
+    if origin and origin != str(request.base_url).rstrip("/"):
+        return JSONResponse({"detail": "Invalid origin"}, status_code=403)
+    if request.headers.get("sec-fetch-site") == "cross-site":
+        return JSONResponse({"detail": "Cross-site access blocked"}, status_code=403)
+    return await call_next(request)
+
 
 DETECTOR = EndOfThought(pause_ms=900, stable_n=2)
 
