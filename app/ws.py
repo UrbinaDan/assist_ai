@@ -95,93 +95,58 @@ async def websocket_endpoint(ws: WebSocket):
         while True:
             raw = await ws.receive_text()
             backend_received_at = time.time()
-            print(f"[ws] raw message: {raw}", flush=True)
-
             try:
                 payload = json.loads(raw)
                 data = DeltaIn(**payload)
-
-                print(
-                    f"[ws] received sid={data.session_id} "
-                    f"text={data.text!r} text_delta={data.text_delta!r} "
-                    f"final={data.final} speaker={data.speaker!r} mode={data.session_mode!r} "
-                    f"audio_source={data.audio_source!r} speaker_mode={data.speaker_mode!r}",
-                    flush=True,
-                )
+                if data.mode not in (None, "append", "replace"):
+                    raise ValueError("Invalid transcript mode")
+                if data.text is not None and data.text_delta is not None and data.text != data.text_delta:
+                    raise ValueError("Conflicting transcript fields")
+                if len(data.text or data.text_delta or "") > 16000:
+                    raise ValueError("Transcript too large")
 
                 state = get_or_create_session(data.session_id)
+                async def send_result(res):
+                    out = dict(res.data or {})
+                    out["session_id"] = data.session_id
+                    out["latency"] = _finalize_latency(out.get("latency"))
+                    out["created_at"] = state.created_at
+                    out["last_seen_at"] = state.last_seen_at
+                    if isinstance(out.get("usage"), dict):
+                        out["usage"]["created_at"] = out["created_at"]
+                        out["usage"]["last_seen_at"] = out["last_seen_at"]
+                    await _send_coach_stream(ws, session_id=data.session_id, out=out)
+                    await ws.send_json({"emit": True, "kind": res.kind, "data": out, "reason": res.reason})
+
+                speaker = data.speaker
+                if speaker and state.buffer_text.strip() and state.buffer_speaker != speaker:
+                    previous = maybe_emit(state, final=True, detector=DETECTOR)
+                    if previous.emit:
+                        await send_result(previous)
                 state.current_latency = {
                     "frontend_sent_at": data.client_sent_at,
                     "backend_received_at": backend_received_at,
                 }
-                speaker = data.speaker
-
-                if data.audio_source is not None:
-                    state.last_audio_source = data.audio_source
-                if data.speaker_mode is not None:
-                    state.last_speaker_mode = data.speaker_mode
-
+                state.last_audio_source = data.audio_source
+                state.last_speaker_mode = data.speaker_mode
                 state.last_seen_at = time.time()
-
                 if speaker:
                     state.roles.setdefault(speaker, speaker)
-
                 if data.session_mode in ("coach", "notes"):
                     state.mode = data.session_mode
-
-                # Support both append-delta and replace semantics
                 if (data.mode or "append") == "replace":
-                    print("[ws] handling replace mode", flush=True)
-
-                    if speaker and state.buffer_text.strip() and state.buffer_speaker != speaker:
-                        print("[ws] speaker changed during replace; forcing flush", flush=True)
-                        _ = maybe_emit(state, final=True, detector=DETECTOR)
-
-                    state.buffer_text = (data.text or "").strip()
+                    replacement = data.text if data.text is not None else data.text_delta
+                    if replacement is not None and (replacement.strip() or not data.final):
+                        state.buffer_text = replacement.strip()
                     if speaker:
                         state.buffer_speaker = speaker
                     state.last_token_ts = data.ts if data.ts is not None else time.time()
-
                 else:
                     delta = data.text_delta if data.text_delta is not None else (data.text or "")
-                    print(f"[ws] append delta={delta!r}", flush=True)
                     append_delta(state, delta, ts=data.ts, speaker=speaker)
-
-                print(
-                    f"[ws] buffer after append: speaker={state.buffer_speaker!r} "
-                    f"buffer_text={state.buffer_text!r}",
-                    flush=True,
-                )
-
                 res = maybe_emit(state, final=bool(data.final), detector=DETECTOR)
-
-                print(
-                    f"[ws] emit={res.emit} kind={res.kind} reason={res.reason}",
-                    flush=True,
-                )
-
                 if res.emit:
-                    out = dict(res.data) if res.data else {}
-                    out["latency"] = _finalize_latency(out.get("latency"))
-                    out["created_at"] = getattr(state, "created_at", None)
-                    out["last_seen_at"] = getattr(state, "last_seen_at", None)
-
-                    if isinstance(out.get("usage"), dict):
-                        out["usage"]["created_at"] = out["created_at"]
-                        out["usage"]["last_seen_at"] = out["last_seen_at"]
-
-                    print(f"[ws] sending emit payload keys={list(out.keys())}", flush=True)
-
-                    await _send_coach_stream(ws, session_id=data.session_id, out=out)
-
-                    await ws.send_json(
-                        {
-                            "emit": True,
-                            "kind": res.kind,
-                            "data": out,
-                            "reason": res.reason,
-                        }
-                    )
+                    await send_result(res)
                 else:
                     await ws.send_json(
                         {
