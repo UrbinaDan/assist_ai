@@ -9,6 +9,7 @@ import time
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, PlainTextResponse
+from starlette.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -201,10 +202,12 @@ def get_session_notes(session_id: str):
 async def upload_session_context(session_id: str, request: Request):
     filename, content = await _extract_single_upload(request)
     try:
-        text = extract_text_from_upload(filename, content)
+        text = await run_in_threadpool(extract_text_from_upload, filename, content)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
+    if len(text) > 200000:
+        raise HTTPException(413, "Extracted document exceeds 200,000 characters")
     uploaded_at = time.time()
     chunks = chunk_uploaded_context(filename=filename, text=text, uploaded_at=uploaded_at)
     if not chunks:
@@ -217,8 +220,11 @@ async def upload_session_context(session_id: str, request: Request):
         "chunks": chunks,
         "source_type": "uploaded_context",
     }
-    st.uploaded_contexts.append(item)
-    st.session_context_chunks.extend(chunks)
+    remaining = [old for old in st.uploaded_contexts if old["filename"] != filename]
+    if len(remaining) >= 10:
+        raise HTTPException(413, "Maximum ten documents per session")
+    st.uploaded_contexts[:] = remaining + [item]
+    st.session_context_chunks[:] = [chunk for doc in st.uploaded_contexts for chunk in doc["chunks"]]
     st.last_seen_at = uploaded_at
 
     log_session_event(
@@ -272,7 +278,12 @@ def get_uploaded_contexts(session_id: str):
 
 async def _extract_single_upload(request: Request) -> tuple[str, bytes]:
     content_type = request.headers.get("content-type", "")
-    body = await request.body()
+    body = bytearray()
+    async for block in request.stream():
+        if len(body) + len(block) > 5 * 1024 * 1024:
+            raise HTTPException(413, "Upload exceeds 5 MiB")
+        body.extend(block)
+    body = bytes(body)
 
     if "multipart/form-data" not in content_type:
         raise HTTPException(status_code=400, detail="Expected multipart/form-data upload with a file field.")
@@ -303,6 +314,17 @@ async def _extract_single_upload(request: Request) -> tuple[str, bytes]:
         return filename, content
 
     raise HTTPException(status_code=400, detail="No uploaded file found.")
+
+
+@app.delete("/session/{session_id}/upload-context/{filename}")
+def delete_uploaded_context(session_id: str, filename: str):
+    st = _get_session_or_404(session_id)
+    remaining = [doc for doc in st.uploaded_contexts if doc["filename"] != filename]
+    if len(remaining) == len(st.uploaded_contexts):
+        raise HTTPException(404, "Document not found")
+    st.uploaded_contexts[:] = remaining
+    st.session_context_chunks[:] = [chunk for doc in remaining for chunk in doc["chunks"]]
+    return {"deleted": filename}
 
 
 @app.get("/session/{session_id}/log")
