@@ -717,7 +717,6 @@ def _enhance_notes_with_llm(state: AgentState) -> None:
     if not state.notes.get("bullets"):
         return
 
-    client = _oai_client()
     bullets = state.notes.get("bullets", [])[-12:]
 
     prompt = (
@@ -727,6 +726,7 @@ def _enhance_notes_with_llm(state: AgentState) -> None:
     )
 
     try:
+        client = _oai_client()
         rsp = client.chat.completions.create(
             model=ANSWER_MODEL_NOTES,
             response_format={"type": "json_object"},
@@ -750,23 +750,34 @@ def _enhance_notes_with_llm(state: AgentState) -> None:
                 feature="notes_llm",
             )
 
+        if not isinstance(data, dict):
+            raise ValueError("Invalid notes payload")
+        for key in ("summary", "current_topic"):
+            if key in data and not isinstance(data[key], str):
+                raise ValueError("Invalid notes text")
+        for key in ("open_questions", "action_items", "decisions", "follow_ups", "topics"):
+            if key in data and (not isinstance(data[key], list) or
+                                not all(isinstance(x, str) for x in data[key])):
+                raise ValueError("Invalid notes list")
+        updated = dict(state.notes)
         if "summary" in data:
-            state.notes["summary_so_far"] = data["summary"]
-        if "current_topic" in data and data["current_topic"]:
-            state.notes["current_topic"] = str(data["current_topic"])
-        if "open_questions" in data:
-            state.notes["open_questions"] = [str(q) for q in data.get("open_questions", [])][-15:]
-        if "action_items" in data:
-            state.notes["action_items"] = [str(x) for x in data.get("action_items", [])][-30:]
-        if "decisions" in data:
-            state.notes["decisions"] = [str(x) for x in data.get("decisions", [])][-20:]
-        if "follow_ups" in data:
-            state.notes["follow_ups"] = [str(x) for x in data.get("follow_ups", [])][-20:]
+            updated["summary_so_far"] = data["summary"][:4000]
+        if data.get("current_topic"):
+            updated["current_topic"] = data["current_topic"][:200]
+        for key, limit in (("open_questions", 15), ("action_items", 30),
+                           ("decisions", 20), ("follow_ups", 20)):
+            if key in data:
+                # Keep existing items rather than replacing them with a short-window summary.
+                old = updated.get(key, [])
+                additions = [x[:1000] for x in data[key] if x.strip()]
+                updated[key] = list(dict.fromkeys(old + additions))[:limit]
         if "topics" in data:
-            cur = [t for t in state.notes.get("topics", []) if isinstance(t, dict)]
-            for label in data.get("topics", []):
-                cur.append({"intent": state.intent_history[-1] if state.intent_history else "unknown", "tag": str(label)})
-            state.notes["topics"] = cur[-80:]
+            topics = list(updated.get("topics", []))
+            for label in data["topics"][:20]:
+                topics.append({"intent": state.intent_history[-1] if state.intent_history else "unknown",
+                               "tag": label[:200]})
+            updated["topics"] = topics[-80:]
+        state.notes = updated
 
     except Exception as e:
         print("[notes-llm] error:", e, flush=True)
@@ -965,7 +976,7 @@ def process_turn(state: AgentState, *, kind: str = "final") -> Optional[Dict[str
 
     note_line = interp["cleaned_text"].strip() if interp["cleaned_text"].strip() else (clean_text or raw_text)
     _update_notes(state, speaker=speaker, text=note_line)
-    if kind == "final" and USE_OAI_NOTES:
+    if kind == "final" and USE_OAI_NOTES and mode == "notes":
         latency["llm_start_at"] = time.time()
         state.current_latency = latency
         _enhance_notes_with_llm(state)
