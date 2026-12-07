@@ -654,8 +654,24 @@ function renderContextList(items) {
   els.contextList.innerHTML = uploadedContextItems.map((item) => {
     const name = item.filename || "context";
     const count = Number(item.chunk_count || 0);
-    return `<li><span>${escapeHtml(name)}</span> <span class="muted mono">${count} chunks</span></li>`;
+    return `<li><span>${escapeHtml(name)}</span> <span class="muted mono">${count} chunks</span> <button type="button" class="btn btn-ghost small" data-remove-context="${escapeHtml(name)}">Remove</button></li>`;
   }).join("");
+  els.contextList.querySelectorAll("[data-remove-context]").forEach(button => {
+    button.addEventListener("click", async () => {
+      const sid = els.sessionId.value;
+      const name = button.dataset.removeContext;
+      button.disabled = true;
+      try {
+        const res = await fetch(`/session/${encodeURIComponent(sid)}/upload-context/${encodeURIComponent(name)}`, {method: "DELETE"});
+        if (sid !== els.sessionId.value) return;
+        if (!res.ok) throw new Error("Remove failed");
+        setContextUploadStatus("Removed " + name);
+        await refreshUploadedContexts();
+      } catch (_) {
+        if (sid === els.sessionId.value) setContextUploadStatus("Could not remove document.");
+      } finally { button.disabled = false; }
+    });
+  });
 }
 
 function updateSessionLogLinks() {
@@ -686,20 +702,22 @@ function renderSessionLog(events) {
 
 async function refreshSessionLog() {
   updateSessionLogLinks();
+  const sid = els.sessionId.value;
   try {
-    const res = await fetch(`/session/${encodeURIComponent(els.sessionId.value)}/log`);
+    const res = await fetch(`/session/${encodeURIComponent(sid)}/log`);
     if (!res.ok) return;
     const data = await res.json();
-    renderSessionLog(data.events || []);
+    if (sid === els.sessionId.value) renderSessionLog(data.events || []);
   } catch (_) {}
 }
 
 async function refreshUploadedContexts() {
+  const sid = els.sessionId.value;
   try {
-    const res = await fetch(`/session/${encodeURIComponent(els.sessionId.value)}/upload-context`);
+    const res = await fetch(`/session/${encodeURIComponent(sid)}/upload-context`);
     if (!res.ok) return;
     const data = await res.json();
-    renderContextList(data.items || []);
+    if (sid === els.sessionId.value) renderContextList(data.items || []);
   } catch (_) {}
 }
 
@@ -869,6 +887,8 @@ function updateModeButtons() {
   }
 
   if (els.modeCoach && els.modeNotes) {
+    els.modeCoach.setAttribute("aria-pressed", String(currentMode === "coach"));
+    els.modeNotes.setAttribute("aria-pressed", String(currentMode === "notes"));
     els.modeCoach.classList.toggle("active", currentMode === "coach");
     els.modeNotes.classList.toggle("active", currentMode === "notes");
   }
