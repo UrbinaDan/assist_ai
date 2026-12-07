@@ -31,7 +31,7 @@
               Microphone = Me, system audio = Interviewer (when system capture is available).
             </p>
             <div id="manualSpeakerRow" class="row tight">
-              <label class="label">Speaker</label>
+              <label class="label" for="speaker">Speaker</label>
               <select id="speaker" class="input">
                 <option value="Interviewer">Interviewer</option>
                 <option value="Me">Me</option>
@@ -46,7 +46,7 @@
               <button type="button" id="systemAudioBtn" class="btn btn-ghost small">
                 Start system audio
               </button>
-              <span id="systemAudioStatus" class="status">inactive</span>
+              <span id="systemAudioStatus" role="status" class="status">inactive</span>
             </div>
             <div id="notesSystemWarning" class="audioHelp" style="color: #ffb86c; margin-top: 4px;" hidden>
               Start system audio to capture system-side notes.
@@ -65,7 +65,7 @@
             <div class="contextUploadBlock">
               <div class="audioSettingsTitle sub">Session context</div>
               <div class="row tight">
-                <input id="contextFile" class="input fileInput" type="file" accept=".txt,.md,.pdf,text/plain,text/markdown,application/pdf" />
+                <input id="contextFile" aria-label="Upload session context file" class="input fileInput" type="file" accept=".txt,.md,.pdf,text/plain,text/markdown,application/pdf" />
                 <button id="uploadContext" class="btn btn-ghost small" type="button">Upload</button>
               </div>
               <p class="audioHelp">Supports TXT, Markdown, and readable PDF files.</p>
@@ -74,7 +74,7 @@
             </div>
           </div>
 
-          <label class="label">Session</label>
+          <label class="label" for="sessionId">Session</label>
           <input id="sessionId" class="input mono" />
           <button id="newSession" class="btn btn-ghost small">New</button>
 
@@ -85,7 +85,7 @@
 
           <button id="connect" class="btn small" type="button">Connect</button>
           <button id="mic" class="btn btn-ghost small" type="button" disabled>Mic</button>
-          <span id="status" class="status">disconnected</span>
+          <span id="status" role="status" class="status">disconnected</span>
         </div>
       </header>
 
@@ -95,7 +95,7 @@
           <p class="subhead">Chronological conversation. Live previews clear when a turn finalizes.</p>
           <div id="transcriptList" class="transcriptList scroll"></div>
           <div class="row">
-            <input id="manual" class="input mono grow" placeholder="Type and Send…" />
+            <input id="manual" aria-label="Manual transcript input" class="input mono grow" placeholder="Type and Send…" />
             <button id="send" class="btn small" type="button" disabled>Send</button>
           </div>
         </section>
@@ -134,7 +134,7 @@
                 <div id="bridge" class="muted kv"></div>
               </div>
               <div class="kvWrap">
-                <span class="kvLabel">Confidence</span>
+                <span class="kvLabel" title="Heuristic routing and source relevance score; not probability of correctness">Routing / relevance</span>
                 <div id="confidence" class="pillValue mono kv">—</div>
               </div>
             </div>
