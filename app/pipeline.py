@@ -95,11 +95,6 @@ def maybe_emit(
 
     # FINAL -> always emit (dedupe repeated finals)
     if final:
-        h = _h(buf)
-        if st.last_final_hash == h:
-            return IngestResult(emit=False, kind="none", reason="duplicate_final")
-        st.last_final_hash = h
-
         out = process_turn(st, kind="final")
         st.turns.append(
             {
@@ -115,21 +110,7 @@ def maybe_emit(
         return IngestResult(emit=True, data=out, kind="final", reason="final")
 
     # Otherwise gate on end-of-thought detector
-    if detector.should_emit(st):
-        # Treat detector-driven emits as speculative by default: fast, lightweight suggestions.
-        out = process_turn(st, kind="speculative")
-        st.turns.append(
-            {
-                "speaker": getattr(st, "buffer_speaker", None),
-                "user": st.buffer_text,
-                "assistant": out,
-                "audio_source": getattr(st, "last_audio_source", None),
-                "speaker_mode": getattr(st, "last_speaker_mode", None),
-            }
-        )
-        st.buffer_text = ""
-        st.last_emit_ts = time.time()
-        return IngestResult(emit=True, data=out, kind="speculative", reason="eot")
-
+    # Until speculative processing is side-effect free, keep the active
+    # utterance intact and wait for an explicit final or speaker change.
     return IngestResult(emit=False, kind="none", reason="no_emit")
 
