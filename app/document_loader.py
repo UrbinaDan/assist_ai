@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from io import BytesIO
 import re
+import hashlib
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -84,6 +85,7 @@ def chunk_uploaded_context(
         return []
 
     topic = Path(filename).stem or "uploaded_context"
+    version = hashlib.sha256(clean.encode("utf-8")).hexdigest()[:16]
     chunks: List[Dict[str, Any]] = []
     i = 0
     while i < len(clean):
@@ -91,7 +93,7 @@ def chunk_uploaded_context(
         chunk_text = clean[i:end].strip()
         if chunk_text:
             chunks.append({
-                "id": f"uploaded::{filename}::chunk{len(chunks)}",
+                "id": f"uploaded::{filename}::{version}::chunk{len(chunks)}",
                 "text": chunk_text,
                 "source": filename,
                 "source_type": "uploaded_context",
