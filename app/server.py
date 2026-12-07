@@ -1,9 +1,13 @@
 from pathlib import Path
 import re
+import os
+import json
+from threading import Lock
+from urllib.request import Request as UrlRequest, urlopen
 import sys
 import time
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -341,7 +345,7 @@ class ClassifyProbe(BaseModel):
 @app.post("/debug/classify")
 def debug_classify(p: ClassifyProbe):
     try:
-        result = agent.classify_question(p.text)
+        result = agent.route_question(p.text)
         return {"ok": True, "result": result}
     except Exception as e:
         return {"ok": False, "error": str(e)}
@@ -352,12 +356,46 @@ class SttConfig(BaseModel):
     token: str | None = None
 
 
+_stt_lock = Lock()
+_last_stt_grant = 0.0
+
+
 @app.get("/api/stt-config", response_model=SttConfig)
 def get_stt_config():
-    import os
-    token = os.getenv("DEEPGRAM_API_KEY")
-    if not token:
+    # Readiness only: never return the configured API key.
+    return SttConfig(enabled=bool(os.getenv("DEEPGRAM_API_KEY")))
+
+
+@app.post("/api/stt-config", response_model=SttConfig)
+def issue_stt_token(request: Request, response: Response):
+    global _last_stt_grant
+    response.headers["Cache-Control"] = "no-store"
+    # Local single-user prototype only. Do not deploy behind a public proxy.
+    allowed_hosts = {"localhost", "127.0.0.1", "::1"}
+    if not request.client or request.client.host not in allowed_hosts or request.url.hostname not in allowed_hosts:
+        raise HTTPException(403, "System transcription is local-only")
+    origin = request.headers.get("origin")
+    if origin and origin != str(request.base_url).rstrip("/"):
+        raise HTTPException(403, "Invalid origin")
+    key = os.getenv("DEEPGRAM_API_KEY")
+    if not key:
         return SttConfig(enabled=False)
+    with _stt_lock:
+        now = time.monotonic()
+        if now - _last_stt_grant < 2:
+            raise HTTPException(429, "Retry transcription authorization shortly")
+        _last_stt_grant = now
+    try:
+        req = UrlRequest("https://api.deepgram.com/v1/auth/grant",
+                         data=b'{"ttl_seconds":30}',
+                         headers={"Authorization": "Token " + key, "Content-Type": "application/json"},
+                         method="POST")
+        with urlopen(req, timeout=8) as upstream:
+            token = json.load(upstream).get("access_token")
+        if not isinstance(token, str) or not token or token == key:
+            raise ValueError("Invalid token grant")
+    except Exception:
+        raise HTTPException(503, "Could not authorize system transcription") from None
     return SttConfig(enabled=True, token=token)
 
 
