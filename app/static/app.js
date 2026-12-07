@@ -102,10 +102,16 @@ let speakerMode = "manual";
 /** @type {"mic"|"system"|"both"} */
 let notesAudioSource = "both";
 
+function safeStorageGet(key) {
+  try { return localStorage.getItem(key); } catch (_) { return null; }
+}
+function safeStorageSet(key, value) {
+  try { localStorage.setItem(key, value); } catch (_) {}
+}
 function loadAudioPrefs() {
-  const sm = localStorage.getItem(LS_SPEAKER_MODE);
+  const sm = safeStorageGet(LS_SPEAKER_MODE);
   if (sm === "manual" || sm === "source") speakerMode = sm;
-  const na = localStorage.getItem(LS_NOTES_AUDIO);
+  const na = safeStorageGet(LS_NOTES_AUDIO);
   if (na === "mic" || na === "system" || na === "both") notesAudioSource = na;
 }
 
@@ -166,7 +172,7 @@ function wsCommonFields() {
   };
 }
 
-els.sessionId.value = localStorage.getItem("assist_session_id") || randId();
+els.sessionId.value = safeStorageGet("assist_session_id") || randId();
 
 let ws = null;
 let recognition = null;
@@ -911,17 +917,13 @@ if (els.modeNotes) {
   });
 }
 
-loadAudioPrefs();
-syncNotesAudioRadios();
-syncSpeakerUi();
-updateModeButtons();
 
 document.querySelectorAll('input[name="speakerMode"]').forEach((el) => {
   el.addEventListener("change", () => {
     if (!el.checked) return;
     speakerMode = el.value;
     if (speakerMode !== "manual" && speakerMode !== "source") return;
-    localStorage.setItem(LS_SPEAKER_MODE, speakerMode);
+    safeStorageSet(LS_SPEAKER_MODE, speakerMode);
     syncSpeakerUi();
   });
 });
@@ -931,7 +933,7 @@ document.querySelectorAll('input[name="notesAudio"]').forEach((el) => {
     if (!el.checked) return;
     notesAudioSource = el.value;
     if (!["mic", "system", "both"].includes(notesAudioSource)) return;
-    localStorage.setItem(LS_NOTES_AUDIO, notesAudioSource);
+    safeStorageSet(LS_NOTES_AUDIO, notesAudioSource);
     refreshMicAvailability();
     if (typeof updateSystemAudioEmphasize === 'function') updateSystemAudioEmphasize();
     if (micOn && currentMode === "notes" && notesAudioSource === "system") {
@@ -948,14 +950,12 @@ let deepgramWs = null;
 let deepgramRecorder = null;
 let sttStatus = "disabled";
 
-fetch("/api/stt-config")
-  .then(res => res.json())
-  .then(data => {
-    if (data.enabled && data.token) {
-      sttConfig = { enabled: true, token: data.token };
-    }
-  })
-  .catch(err => console.error("Failed to fetch STT config:", err));
+// Request a fresh short-lived credential only after capture permission.
+async function fetchSttToken() {
+  const res = await fetch("/api/stt-config", {method: "POST", cache: "no-store"});
+  if (!res.ok) throw new Error("System transcription authorization unavailable");
+  return await res.json();
+}
 
 
 function setSystemAudioStatus(s) {
@@ -1024,10 +1024,7 @@ function updateSystemAudioEmphasize() {
   }
 }
 
-// Call initially
-if (typeof updateSystemAudioEmphasize === 'function') {
-  updateSystemAudioEmphasize();
-}
+
 
 
 function cleanupDeepgram() {
@@ -1069,10 +1066,12 @@ if (systemAudioBtn) {
       
       systemAudioStream = stream;
 
+      sttConfig = await fetchSttToken();
       if (sttConfig.enabled && sttConfig.token) {
         updateSttStatus("connecting");
-        deepgramWs = new WebSocket("wss://api.deepgram.com/v1/listen?punctuate=true&model=nova-2", ["token", sttConfig.token]);
+        deepgramWs = new WebSocket("wss://api.deepgram.com/v1/listen?punctuate=true&model=nova-2", ["bearer", sttConfig.token]);
         
+        sttConfig.token = null;
         deepgramWs.onopen = () => {
           updateSttStatus("connected");
           deepgramRecorder = new MediaRecorder(systemAudioStream, { mimeType: 'audio/webm' });
@@ -1092,11 +1091,11 @@ if (systemAudioBtn) {
             const isFinal = data.is_final;
             const transcript = data.channel?.alternatives?.[0]?.transcript;
             
-            if (isFinal && transcript && transcript.trim()) {
+            if (isFinal && transcript && transcript.trim() && !(currentMode === "notes" && notesAudioSource === "mic")) {
               sendMsg({
                 ...wsCommonFields(),
                 mode: "replace",
-                text_delta: transcript,
+                text: transcript,
                 final: true,
                 speaker: resolveSpeakerForSource("system"),
                 audio_source: "system"
@@ -1141,6 +1140,9 @@ if (systemAudioBtn) {
         };
       });
     } catch (err) {
+      if (systemAudioStream) systemAudioStream.getTracks().forEach(t => t.stop());
+      systemAudioStream = null;
+      cleanupDeepgram();
       console.error("Failed to get system audio:", err);
       setSystemAudioStatus("error");
       updateSystemAudioEmphasize();
@@ -1152,8 +1154,22 @@ if (systemAudioBtn) {
 // -------- New session --------
 if (els.newSession) {
   els.newSession.addEventListener("click", () => {
+    if (micFinalizeTimer) clearTimeout(micFinalizeTimer);
+    micFinalizeTimer = null;
+    lastSentReplace = "";
+    micOn = false;
+    userStoppedMic = true;
+    if (recognition) {
+      recognition.onend = null;
+      recognition.onresult = null;
+      recognition.onerror = null;
+      try { recognition.abort(); } catch (_) {}
+      recognition = null;
+    }
+    if (els.mic) els.mic.textContent = "Mic";
+    lastUsage = null;
     els.sessionId.value = randId();
-    localStorage.setItem("assist_session_id", els.sessionId.value);
+    safeStorageSet("assist_session_id", els.sessionId.value);
 
     if (systemAudioStream) {
       systemAudioStream.getTracks().forEach(t => t.stop());
@@ -1350,19 +1366,23 @@ if (els.connect) {
       return;
     }
 
+    if (ws && ws.readyState === WebSocket.CONNECTING) return;
     ws = new WebSocket(wsUrl());
+    const socket = ws;
     setStatus("connecting…");
 
     ws.onopen = () => {
+      if (ws !== socket) return;
       console.log("WebSocket opened");
       setStatus("connected");
       refreshMicAvailability();
       if (els.send) els.send.disabled = false;
       els.connect.textContent = "Disconnect";
-      localStorage.setItem("assist_session_id", els.sessionId.value);
+      safeStorageSet("assist_session_id", els.sessionId.value);
     };
 
     ws.onclose = () => {
+      if (ws !== socket) return;
       console.log("WebSocket closed");
       setStatus("disconnected");
       if (els.mic) els.mic.disabled = true;
@@ -1373,11 +1393,13 @@ if (els.connect) {
     };
 
     ws.onerror = () => {
+      if (ws !== socket) return;
       setStatus("error");
       alert("Check your terminal for backend errors.");
     };
 
     ws.onmessage = (ev) => {
+      if (ws !== socket) return;
       let msg;
       try {
         msg = JSON.parse(ev.data);
@@ -1392,6 +1414,7 @@ if (els.connect) {
       }
 
       if (msg?.emit && msg?.data) {
+        if (msg.data.session_id && msg.data.session_id !== els.sessionId.value) return;
         if (msg.kind === "answer_delta" && msg.data.response_type === "coach_stream") {
           renderCoachStreamDelta(msg.data);
           return;
@@ -1476,3 +1499,9 @@ renderSessionLog([]);
 if (els.coachHistory && !els.coachHistory.textContent?.trim()) {
   els.coachHistory.innerHTML = '<div class="muted emptyCoachHist">No coach history yet.</div>';
 }
+
+// Render only after all state and event handlers are initialized.
+loadAudioPrefs();
+syncNotesAudioRadios();
+syncSpeakerUi();
+updateModeButtons();
