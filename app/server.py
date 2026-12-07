@@ -288,32 +288,29 @@ async def _extract_single_upload(request: Request) -> tuple[str, bytes]:
     if "multipart/form-data" not in content_type:
         raise HTTPException(status_code=400, detail="Expected multipart/form-data upload with a file field.")
 
-    match = re.search(r'boundary="?([^";]+)"?', content_type)
-    if not match:
-        raise HTTPException(status_code=400, detail="Missing multipart boundary.")
-
-    boundary = ("--" + match.group(1)).encode("utf-8")
-    for part in body.split(boundary):
-        if b"filename=" not in part:
-            continue
-        header_blob, sep, file_blob = part.partition(b"\r\n\r\n")
-        if not sep:
-            continue
-        header_text = header_blob.decode("utf-8", errors="replace")
-        filename_match = re.search(r'filename="([^"]+)"', header_text)
-        if not filename_match:
-            continue
-        filename = Path(filename_match.group(1)).name
-        content = file_blob
-        if content.endswith(b"\r\n"):
-            content = content[:-2]
-        if content.endswith(b"--"):
-            content = content[:-2]
-        if content.endswith(b"\r\n"):
-            content = content[:-2]
+    # Parse the bounded body with the standard MIME parser, preserving payload bytes.
+    from email.parser import BytesParser
+    from email.policy import default
+    try:
+        message = BytesParser(policy=default).parsebytes(
+            b"Content-Type: " + content_type.encode("ascii") + b"\r\nMIME-Version: 1.0\r\n\r\n" + body
+        )
+        if not message.is_multipart() or message.defects:
+            raise ValueError("Malformed multipart body")
+        files = [part for part in message.iter_parts()
+                 if part.get_content_disposition() == "form-data"
+                 and part.get_param("name", header="content-disposition") == "file"
+                 and part.get_filename()]
+        if len(files) != 1:
+            raise ValueError("Expected exactly one file field")
+        part = files[0]
+        filename = Path(part.get_filename().replace("\\", "/")).name
+        content = part.get_payload(decode=True)
+        if part.defects or not filename or not isinstance(content, bytes):
+            raise ValueError("Invalid upload")
         return filename, content
-
-    raise HTTPException(status_code=400, detail="No uploaded file found.")
+    except (ValueError, UnicodeError):
+        raise HTTPException(400, "Invalid multipart upload") from None
 
 
 @app.delete("/session/{session_id}/upload-context/{filename}")
