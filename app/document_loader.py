@@ -52,10 +52,14 @@ def extract_text_from_pdf(content_bytes: bytes) -> str:
 
     parts: List[str] = []
     try:
-        for page in reader.pages:
+        for number, page in enumerate(reader.pages):
+            if number >= 100:
+                raise ValueError("PDF exceeds 100 pages")
             page_text = page.extract_text() or ""
             if page_text.strip():
                 parts.append(page_text)
+                if sum(map(len, parts)) > 200000:
+                    raise ValueError("PDF exceeds text limit")
     except Exception as e:
         raise ValueError(f"Could not extract text from PDF file: {e}") from e
 
@@ -73,6 +77,8 @@ def chunk_uploaded_context(
     size: int = CHUNK_CHARS,
     overlap: int = CHUNK_OVERLAP,
 ) -> List[Dict[str, Any]]:
+    if size <= 0 or not 0 <= overlap < size:
+        raise ValueError("Invalid chunk size or overlap")
     clean = normalize_uploaded_text(text)
     if not clean:
         return []
