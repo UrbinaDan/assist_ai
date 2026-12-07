@@ -213,11 +213,13 @@ function wsUrl() {
 
 function sendMsg(obj) {
   if (!ws || ws.readyState !== WebSocket.OPEN) {
-    console.warn("sendMsg skipped: websocket not open", { obj, wsState: ws?.readyState });
-    return;
+    console.warn("sendMsg skipped: websocket not open");
+    return false;
   }
-  console.log("Sending WS message:", obj);
-  ws.send(JSON.stringify(obj));
+  try {
+    ws.send(JSON.stringify({...obj, event_id: obj.event_id || randId()}));
+    return true;
+  } catch (_) { return false; }
 }
 
 function escapeHtml(s) {
@@ -289,18 +291,11 @@ function isQuestionLike(text) {
 
 function isMeaningfulTranscript(text) {
   const raw = cleanTranscriptForSend(text);
-  if (!raw) return false;
-  const words = raw.split(/\s+/).filter(Boolean);
-  if (words.length >= 8) return true;
-  if (/[?.!]/.test(raw) && words.length >= 5) return true;
-  if (isQuestionLike(raw) && words.length >= 5) return true;
-  return false;
+  return Boolean(raw && /[\p{L}\p{N}]/u.test(raw) && !/^(um|uh|hmm|ah)[.!?]*$/i.test(raw));
 }
 
 function isTooShortForFinal(text) {
-  const t = cleanTranscriptForSend(text);
-  const words = t ? t.split(/\s+/).filter(Boolean) : [];
-  return words.length < 5;
+  return !isMeaningfulTranscript(text);
 }
 
 function isSmallIncrement(newText, oldText) {
@@ -379,10 +374,9 @@ function maybeSendMicFinal(text) {
   if (clean === lastFinalizedMicText) return false;
   if (isSmallIncrement(clean, lastFinalizedMicText)) return false;
 
-  lastFinalizedMicText = clean;
-
+  if (currentMode === "notes" && notesAudioSource === "system") return false;
   const micSpeaker = resolveSpeakerForSource("mic");
-  sendMsg({
+  const sent = sendMsg({
     ...wsCommonFields(),
     mode: "replace",
     text: clean,
@@ -390,6 +384,8 @@ function maybeSendMicFinal(text) {
     speaker: micSpeaker,
     audio_source: "mic",
   });
+  if (!sent) return false;
+  lastFinalizedMicText = clean;
 
   if (!alreadyHasRecentTranscript(clean, micSpeaker)) {
     appendTranscriptFromEvent(micSpeaker, Date.now() / 1000, "final", clean, TranscriptLifecycle.TRANSCRIPT_FINAL);
@@ -1300,7 +1296,7 @@ function startMic() {
   };
 
   recognition.onresult = (ev) => {
-    console.log("speech result", ev);
+    
 
     let interim = "";
     let finalText = "";
