@@ -51,7 +51,7 @@ def _oai_client() -> OpenAI:
     if _oai is None:
         if OpenAI is None:
             raise RuntimeError("openai package is not installed. Run: pip install -r requirements.txt")
-        _oai = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+        _oai = OpenAI(api_key=os.getenv("OPENAI_API_KEY"), timeout=20.0, max_retries=1)
     return _oai
 
 # =========================================================
@@ -81,6 +81,7 @@ class AgentState:
     uploaded_contexts: List[Dict[str, Any]] = field(default_factory=list)
     session_context_chunks: List[Dict[str, Any]] = field(default_factory=list)
     current_latency: Dict[str, Any] = field(default_factory=dict)
+    completed_event_ids: List[str] = field(default_factory=list)
     last_final_hash: str = ""
     pending_speaker_flush: bool = False
     next_speaker: Optional[str] = None
